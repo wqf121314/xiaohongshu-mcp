@@ -66,7 +66,7 @@ func main() {
 }
 
 func saveCookies(page *rod.Page) error {
-	cks, err := page.Browser().GetCookies()
+	cks, err := xiaohongshu.LoginCookies(page)
 	if err != nil {
 		return err
 	}

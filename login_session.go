@@ -12,6 +12,8 @@ const (
 	loginQrWait = 4 * time.Minute
 	// loginSessionMax 一个登录会话最长活多久（扫码后要求再扫一次时会续时间）
 	loginSessionMax = 10 * time.Minute
+	// loginStuckAfter 登录页连续这么久什么都认不出来，就不再当作正在跳转
+	loginStuckAfter = time.Minute
 )
 
 // loginSessions 管理「已发出二维码、还在等扫码」的登录会话。
@@ -34,6 +36,16 @@ type loginSession struct {
 	timer   *time.Timer
 	started time.Time
 	state   xiaohongshu.LoginPageState
+	// stageSince 进入当前阶段的时间
+	stageSince time.Time
+}
+
+// stage 登录页所处的阶段；长时间认不出来时是 StageStuck。
+func (s loginSession) stage() xiaohongshu.LoginStage {
+	if s.state.Stage == xiaohongshu.StageUnknown && time.Since(s.stageSince) > loginStuckAfter {
+		return xiaohongshu.StageStuck
+	}
+	return s.state.Stage
 }
 
 // start 结束上一个待扫码会话（如果有），登记新的，timeout 后自动 cancel。
@@ -77,9 +89,13 @@ func (l *loginSessions) setState(seq uint64, st xiaohongshu.LoginPageState) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	if l.cur != nil && l.cur.seq == seq {
-		l.cur.state = st
+	if l.cur == nil || l.cur.seq != seq {
+		return
 	}
+	if l.cur.state.Stage != st.Stage {
+		l.cur.stageSince = time.Now()
+	}
+	l.cur.state = st
 }
 
 // current 返回当前会话的快照，没有会话时 ok 为 false。
@@ -91,6 +107,12 @@ func (l *loginSessions) current() (loginSession, bool) {
 		return loginSession{}, false
 	}
 	return *l.cur, true
+}
+
+// waiting 返回还能继续用的会话；卡住的不算，取码时要重新开始。
+func (l *loginSessions) waiting() (loginSession, bool) {
+	sess, ok := l.current()
+	return sess, ok && sess.stage() != xiaohongshu.StageStuck
 }
 
 // extend 又发出一张码时重新计时，但不超过会话总时长。返回剩余时间。

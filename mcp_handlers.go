@@ -119,6 +119,7 @@ var loginStageHints = map[xiaohongshu.LoginStage]string{
 	xiaohongshu.StageRescan:       "⚠️ 未登录：扫码后小红书要求安全验证，需要再扫一次。请调用 get_login_qrcode 获取验证二维码，用已登录该账号的小红书 App 扫码并确认。",
 	xiaohongshu.StageVerification: "❌ " + xhserrors.ErrLoginRiskControl.Error(),
 	xiaohongshu.StageUnknown:      "❌ 未登录\n\n登录页正在跳转，请几秒后再查看。",
+	xiaohongshu.StageStuck:        "❌ 登录没有完成：扫码后登录页一分多钟没有反应。可以再调用 get_login_qrcode 重新扫一次；仍然这样就不要再试。",
 }
 
 // handleDeleteCookies 处理删除 cookies 请求，用于登录重置

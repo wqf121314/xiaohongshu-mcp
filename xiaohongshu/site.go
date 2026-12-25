@@ -32,14 +32,52 @@ func siteOf(page *rod.Page) site {
 }
 
 // siteFromCookies 有 rednote 的 web_session 就是在 rednote 登录的。
-// 只有扫码成功才会保存 cookie，所以存下来的 rednote 会话一定来自登录。
+// 只有扫码成功才会保存 cookie，访客会话已由 dropGuestSession 去掉，所以存下来的 rednote 会话一定来自登录。
 func siteFromCookies(cks []*proto.NetworkCookie) site {
-	for _, c := range cks {
-		if c.Name == "web_session" && hasDomain(c.Domain, "rednote.com") {
-			return siteRednote
-		}
+	if hasSession(cks, siteRednote) {
+		return siteRednote
 	}
 	return siteXiaohongshu
+}
+
+// hasSession cookie 里有没有这个站点的会话，访客会话也算。
+func hasSession(cks []*proto.NetworkCookie, s site) bool {
+	domain := strings.TrimPrefix(s.www, "https://www.")
+	for _, c := range cks {
+		if c.Name == "web_session" && hasDomain(c.Domain, domain) {
+			return true
+		}
+	}
+	return false
+}
+
+// LoginCookies 登录成功后要保存的 cookie。
+func LoginCookies(page *rod.Page) ([]*proto.NetworkCookie, error) {
+	cks, err := page.Browser().GetCookies()
+	if err != nil {
+		return nil, err
+	}
+	info, err := page.Info()
+	if err != nil {
+		return nil, err
+	}
+	return dropGuestSession(cks, info.URL), nil
+}
+
+// dropGuestSession 在小红书登录时去掉 rednote 的会话，返回新的切片。
+//
+// rednote 给访客也发 web_session；国内账号在 rednote 扫码后会转回小红书完成登录，
+// 两个会话都存下来的话，siteFromCookies 会把账号误认成在 rednote 登录的。
+func dropGuestSession(cks []*proto.NetworkCookie, pageURL string) []*proto.NetworkCookie {
+	onRednote := isRednoteURL(pageURL)
+	kept := make([]*proto.NetworkCookie, 0, len(cks))
+	for _, c := range cks {
+		if !onRednote && c.Name == "web_session" && hasDomain(c.Domain, "rednote.com") {
+			continue
+		}
+		kept = append(kept, c)
+	}
+	return kept
 }
 
 // isRednoteURL 地址是否在 rednote 域名下。

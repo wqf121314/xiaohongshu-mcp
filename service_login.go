@@ -21,7 +21,7 @@ import (
 // 另开浏览器只能查出「未登录」，看不出扫码进行到了哪一步。
 func (s *XiaohongshuService) CheckLoginStatus(ctx context.Context) (*LoginStatusResponse, error) {
 	if sess, ok := s.logins.current(); ok && sess.state.Stage != xiaohongshu.StageLoggedIn {
-		return &LoginStatusResponse{LoginStage: string(sess.state.Stage)}, nil
+		return &LoginStatusResponse{LoginStage: string(sess.stage())}, nil
 	}
 
 	b := newBrowser()
@@ -58,7 +58,7 @@ func (s *XiaohongshuService) CheckLoginStatus(ctx context.Context) (*LoginStatus
 // 还有会话在等扫码时，给出它页面上现在的那张码（登录码，或扫码后要求再扫一次的验证码），
 // 不另开浏览器：新开会话会让手机上已经扫过的那张作废。
 func (s *XiaohongshuService) GetLoginQrcode(ctx context.Context) (*LoginQrcodeResponse, error) {
-	if sess, ok := s.logins.current(); ok {
+	if sess, ok := s.logins.waiting(); ok {
 		return s.qrcodeFromSession(ctx, sess)
 	}
 
@@ -149,6 +149,7 @@ func (s *XiaohongshuService) waitScanInBackground(
 		defer s.logins.finish(seq)
 
 		last := first
+		scanned := false
 		loggedIn := loginAction.WatchLogin(ctx, func(st xiaohongshu.LoginPageState) {
 			s.logins.setState(seq, st)
 			if st != last {
@@ -157,6 +158,7 @@ func (s *XiaohongshuService) waitScanInBackground(
 			if st.Stage != last.Stage && (st.Stage == xiaohongshu.StageRescan || st.Stage == xiaohongshu.StageVerification) {
 				saveLoginShot(page, seq, st.Stage)
 			}
+			scanned = scanned || st.Stage == xiaohongshu.StageScanned
 			last = st
 		})
 
@@ -169,7 +171,10 @@ func (s *XiaohongshuService) waitScanInBackground(
 			return
 		}
 
-		// 没等到登录：要么超时，要么被新取的二维码取代
+		// 没等到登录：要么超时，要么被新取的二维码取代。扫过码却没登录上的，留下页面备查
+		if scanned {
+			saveLoginShot(page, seq, last.Stage)
+		}
 		logrus.Infof("登录会话 #%d 结束，未登录（超时或已被新的二维码取代），最后状态：%s", seq, last.Stage)
 	}()
 }
@@ -186,7 +191,7 @@ func logLoginChange(seq uint64, prev, cur xiaohongshu.LoginPageState) {
 	logrus.Infof("登录会话 #%d：%s%s", seq, cur.Stage, note)
 }
 
-// saveLoginShot 出现安全验证时给页面截图，存在 cookies 同目录的 login-debug 下，便于事后排查。
+// saveLoginShot 出现安全验证、或扫过码却没登录上时给页面截图，存在 cookies 同目录的 login-debug 下，便于事后排查。
 func saveLoginShot(page *rod.Page, seq uint64, stage xiaohongshu.LoginStage) {
 	dir := filepath.Join(filepath.Dir(cookies.GetCookiesFilePath()), "login-debug")
 	name := filepath.Join(dir, fmt.Sprintf("%s-%d-%s.png", time.Now().Format("20060102-150405"), seq, stage))
