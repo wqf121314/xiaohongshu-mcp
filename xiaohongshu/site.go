@@ -53,6 +53,11 @@ func isSiteAPIHost(host string) bool {
 	return strings.HasSuffix(host, ".xiaohongshu.com") || strings.HasSuffix(host, ".rednote.com")
 }
 
+// isCreatorHost 是否小红书或 rednote 的创作平台。
+func isCreatorHost(host string) bool {
+	return host == "creator.xiaohongshu.com" || host == "creator.rednote.com"
+}
+
 // hasDomain host 是 domain 本身或其子域名；cookie 的 domain 可能带前导点。
 func hasDomain(host, domain string) bool {
 	host = strings.TrimPrefix(host, ".")

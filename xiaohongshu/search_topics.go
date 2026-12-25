@@ -41,15 +41,11 @@ func (a *SearchTopicsAction) Search(ctx context.Context, keyword string) ([]Topi
 		return nil, errors.New("rednote 创作平台不支持查话题")
 	}
 
-	creator, err := ensureCreatorSession(page)
+	setup := page.Timeout(creatorReadyTimeout)
+	err := openCreatorPublishPage(setup, siteOf(page).creator+pathOfPublishImage)
+	setup.CancelTimeout()
 	if err != nil {
 		return nil, err
-	}
-	if err := page.Navigate(creator + pathOfPublishImage); err != nil {
-		return nil, errors.Wrap(err, "打开发布页失败")
-	}
-	if err := page.WaitLoad(); err != nil {
-		logrus.Warnf("等待页面加载出现问题: %v，继续尝试", err)
 	}
 	if err := page.WaitDOMStable(time.Second, 0.1); err != nil {
 		logrus.Warnf("等待 DOM 稳定出现问题: %v，继续尝试", err)

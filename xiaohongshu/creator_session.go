@@ -1,53 +1,112 @@
 package xiaohongshu
 
 import (
+	"context"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/go-rod/rod"
+	"github.com/go-rod/rod/lib/proto"
 	"github.com/pkg/errors"
-	"github.com/xpzouying/xiaohongshu-mcp/humanize"
+	xhserrors "github.com/xpzouying/xiaohongshu-mcp/errors"
 )
 
 const (
-	pathOfCreatorHome = `/?source=official`
+	creatorPublishPath = "/publish/publish"
+	pathOfPublic       = creatorPublishPath + "?source=official"
 
-	creatorSessionCookie  = "galaxy_creator_session_id"
-	creatorSessionTimeout = 15 * time.Second
+	creatorReadyTimeout = 20 * time.Second
 )
 
-// ensureCreatorSession 浏览器里没有创作者中心会话时，先打开创作者中心首页，等会话建立。
-// 返回该账号的创作平台地址。
-func ensureCreatorSession(page *rod.Page) (string, error) {
-	s := siteOf(page)
-	// rednote 的创作平台直接用主站登录态，没有单独的创作者会话
-	if s == siteRednote || hasCreatorSession(page) {
-		return s.creator, nil
+func newPublishAction(page *rod.Page, tabName string) (*PublishAction, error) {
+	setup := page.Timeout(creatorReadyTimeout)
+	defer setup.CancelTimeout()
+
+	if err := openCreatorPublishPage(setup, siteOf(page).creator+pathOfPublic); err != nil {
+		return nil, err
+	}
+	if err := clickPublishTab(setup, tabName); err != nil {
+		return nil, errors.Wrapf(err, "切换到%s失败", tabName)
 	}
 
-	if err := page.Navigate(s.creator + pathOfCreatorHome); err != nil {
-		return "", errors.Wrap(err, "打开创作者中心失败")
+	// 等标签切换后再确认上传控件。
+	select {
+	case <-setup.GetContext().Done():
+		return nil, setup.GetContext().Err()
+	case <-time.After(time.Second):
 	}
-
-	deadline := time.Now().Add(creatorSessionTimeout)
-	for time.Now().Before(deadline) {
-		time.Sleep(500 * time.Millisecond)
-		if hasCreatorSession(page) {
-			humanize.Delay(page.GetContext(), humanize.AfterNavigate)
-			return s.creator, nil
-		}
+	if err := waitCreatorPublishPage(setup); err != nil {
+		return nil, err
 	}
-	return "", errors.New("创作者中心登录失效，请重新扫码登录")
+	return &PublishAction{page: page}, nil
 }
 
-func hasCreatorSession(page *rod.Page) bool {
-	cks, err := page.Browser().GetCookies()
-	if err != nil {
-		return false
+// openCreatorPublishPage 打开发布页并等到上传入口可用；没有创作者会话时由页面自己完成 SSO。
+func openCreatorPublishPage(page *rod.Page, pageURL string) error {
+	if err := page.Navigate(pageURL); err != nil {
+		return errors.Wrap(err, "打开创作者中心发布页失败")
 	}
-	for _, c := range cks {
-		if c.Name == creatorSessionCookie {
-			return true
+	return waitCreatorPublishPage(page)
+}
+
+func waitCreatorPublishPage(page *rod.Page) error {
+	ctx := page.GetContext()
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+
+	var onLoginPage bool
+	for ctx.Err() == nil {
+		// 通过 CDP 读取主框架地址，使查询受页面超时约束。
+		tree, err := (proto.PageGetFrameTree{}).Call(page)
+		if err == nil && tree.FrameTree != nil && tree.FrameTree.Frame != nil {
+			canUpload, blocked := creatorPublishRoute(tree.FrameTree.Frame.URL)
+			if blocked == xhserrors.ErrVerificationRequired {
+				return blocked
+			}
+			onLoginPage = blocked == xhserrors.ErrLoginRequired
+			if canUpload && hasCreatorUploadPanel(page) {
+				return nil
+			}
+		}
+
+		select {
+		case <-ctx.Done():
+		case <-ticker.C:
 		}
 	}
-	return false
+	// SSO 可能短暂经过登录页，只有超时后仍在登录页才提示扫码。
+	if onLoginPage && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return xhserrors.ErrLoginRequired
+	}
+	return errors.Wrap(ctx.Err(), "创作者中心发布页未就绪，未找到可用的上传入口")
+}
+
+func creatorPublishRoute(rawURL string) (canUpload bool, blocked error) {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false, nil
+	}
+	host, path := u.Hostname(), u.EscapedPath()
+	if u.Scheme != "https" || (!hasDomain(host, "xiaohongshu.com") && !hasDomain(host, "rednote.com")) {
+		return false, nil
+	}
+	// 创作平台和 rednote 的 /login 也在这里判为登录页
+	if err := classifyBlockedPath(path); err != nil {
+		return false, err
+	}
+	return isCreatorHost(host) && strings.TrimSuffix(path, "/") == creatorPublishPath, nil
+}
+
+func hasCreatorUploadPanel(page *rod.Page) bool {
+	found, panel, err := page.Has("div.upload-content")
+	if err != nil || !found {
+		return false
+	}
+	visible, err := panel.Visible()
+	if err != nil || !visible {
+		return false
+	}
+	found, _, err = panel.Has("input[type=file]")
+	return err == nil && found
 }

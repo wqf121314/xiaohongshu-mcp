@@ -28,7 +28,6 @@ func (s *XiaohongshuService) CheckLoginStatus(ctx context.Context) (*LoginStatus
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	loginAction := xiaohongshu.NewLogin(page)
 
