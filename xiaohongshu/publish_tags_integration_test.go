@@ -87,6 +87,7 @@ func TestInputTagsCreatesTopic(t *testing.T) {
 
 	closeFeatureGuide(action.page)
 	tryRefocusTitle(action.page)
+	require.NoError(t, startEditorTail(contentElem))
 	results, err := inputTags(ctx, contentElem, note.Tags)
 	require.NoError(t, err)
 	var linked []string

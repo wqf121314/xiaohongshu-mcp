@@ -34,6 +34,21 @@ func TestSiteFromCookies(t *testing.T) {
 	}
 }
 
+// 国内账号从 rednote 扫码后会转回小红书登录，浏览器里还留着 rednote 的访客会话，不能存下来。
+func TestDropGuestSession(t *testing.T) {
+	xhs := &proto.NetworkCookie{Domain: ".xiaohongshu.com", Name: "web_session", Value: "user"}
+	red := &proto.NetworkCookie{Domain: ".rednote.com", Name: "web_session", Value: "guest"}
+	other := &proto.NetworkCookie{Domain: ".rednote.com", Name: "a1"}
+	all := []*proto.NetworkCookie{xhs, red, other}
+
+	onXhs := dropGuestSession(all, "https://www.xiaohongshu.com/explore")
+	require.Equal(t, []*proto.NetworkCookie{xhs, other}, onXhs)
+	require.Equal(t, siteXiaohongshu, siteFromCookies(onXhs))
+
+	require.Equal(t, siteRednote, siteFromCookies(dropGuestSession(all, "https://www.rednote.com/")))
+	require.Len(t, all, 3, "不改动传入的切片")
+}
+
 func TestIsRednoteURL(t *testing.T) {
 	require.True(t, isRednoteURL("https://www.rednote.com/"))
 	require.True(t, isRednoteURL("https://www.rednote.com/login?redirectPath=x"))

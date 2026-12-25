@@ -31,14 +31,16 @@ func NewXiaohongshuService() *XiaohongshuService {
 
 // PublishRequest 发布请求
 type PublishRequest struct {
-	Title      string   `json:"title" binding:"required"`
-	Content    string   `json:"content" binding:"required"`
-	Images     []string `json:"images" binding:"required,min=1"`
-	Tags       []string `json:"tags,omitempty"`
-	ScheduleAt string   `json:"schedule_at,omitempty"` // 定时发布时间，ISO8601格式，为空则立即发布
-	IsOriginal bool     `json:"is_original,omitempty"` // 是否声明原创
-	Visibility string   `json:"visibility,omitempty"`  // 可见范围: "公开可见"(默认), "仅自己可见", "仅互关好友可见"
-	Products   []string `json:"products,omitempty"`    // 商品关键词列表，用于绑定带货商品
+	Title         string   `json:"title" binding:"required"`
+	Content       string   `json:"content" binding:"required"`
+	Images        []string `json:"images" binding:"required,min=1"`
+	Tags          []string `json:"tags,omitempty"`
+	AtUsers       []string `json:"at_users,omitempty"`        // 需要 @ 的用户昵称列表
+	ScheduleAt    string   `json:"schedule_at,omitempty"`     // 定时发布时间，ISO8601格式，为空则立即发布
+	IsOriginal    bool     `json:"is_original,omitempty"`     // 是否声明原创
+	IsAIGenerated bool     `json:"is_ai_generated,omitempty"` // 是否声明内容含AI合成
+	Visibility    string   `json:"visibility,omitempty"`      // 可见范围: "公开可见"(默认), "仅自己可见", "仅互关好友可见"
+	Products      []string `json:"products,omitempty"`        // 商品关键词列表，用于绑定带货商品
 }
 
 // LoginStatusResponse 登录状态响应
@@ -62,20 +64,22 @@ type PublishResponse struct {
 	Title   string                    `json:"title"`
 	Content string                    `json:"content"`
 	Images  int                       `json:"images"`
+	AtUsers []string                  `json:"at_users,omitempty"`
 	Status  string                    `json:"status"`
 	Topics  []xiaohongshu.TopicResult `json:"topics"`
 }
 
 // PublishVideoRequest 发布视频请求（仅支持本地单个视频文件）
 type PublishVideoRequest struct {
-	Title      string   `json:"title" binding:"required"`
-	Content    string   `json:"content" binding:"required"`
-	Video      string   `json:"video" binding:"required"`
-	Tags       []string `json:"tags,omitempty"`
-	ScheduleAt string   `json:"schedule_at,omitempty"` // 定时发布时间，ISO8601格式，为空则立即发布
-	IsOriginal bool     `json:"is_original,omitempty"` // 是否声明原创
-	Visibility string   `json:"visibility,omitempty"`  // 可见范围: "公开可见"(默认), "仅自己可见", "仅互关好友可见"
-	Products   []string `json:"products,omitempty"`    // 商品关键词列表，用于绑定带货商品
+	Title         string   `json:"title" binding:"required"`
+	Content       string   `json:"content" binding:"required"`
+	Video         string   `json:"video" binding:"required"`
+	Tags          []string `json:"tags,omitempty"`
+	ScheduleAt    string   `json:"schedule_at,omitempty"`     // 定时发布时间，ISO8601格式，为空则立即发布
+	IsOriginal    bool     `json:"is_original,omitempty"`     // 是否声明原创
+	IsAIGenerated bool     `json:"is_ai_generated,omitempty"` // 是否声明内容含AI合成
+	Visibility    string   `json:"visibility,omitempty"`      // 可见范围: "公开可见"(默认), "仅自己可见", "仅互关好友可见"
+	Products      []string `json:"products,omitempty"`        // 商品关键词列表，用于绑定带货商品
 }
 
 // PublishVideoResponse 发布视频响应
@@ -148,14 +152,16 @@ func (s *XiaohongshuService) PublishContent(ctx context.Context, req *PublishReq
 	}
 
 	content := xiaohongshu.PublishImageContent{
-		Title:        req.Title,
-		Content:      req.Content,
-		Tags:         req.Tags,
-		ImagePaths:   imagePaths,
-		ScheduleTime: scheduleTime,
-		IsOriginal:   req.IsOriginal,
-		Visibility:   req.Visibility,
-		Products:     req.Products,
+		Title:         req.Title,
+		Content:       req.Content,
+		Tags:          req.Tags,
+		AtUsers:       req.AtUsers,
+		ImagePaths:    imagePaths,
+		ScheduleTime:  scheduleTime,
+		IsOriginal:    req.IsOriginal,
+		IsAIGenerated: req.IsAIGenerated,
+		Visibility:    req.Visibility,
+		Products:      req.Products,
 	}
 
 	topics, err := s.publishContent(ctx, content)
@@ -168,6 +174,7 @@ func (s *XiaohongshuService) PublishContent(ctx context.Context, req *PublishReq
 		Title:   req.Title,
 		Content: req.Content,
 		Images:  len(imagePaths),
+		AtUsers: req.AtUsers,
 		Status:  "发布完成",
 		Topics:  topics,
 	}
@@ -187,7 +194,6 @@ func (s *XiaohongshuService) publishContent(ctx context.Context, content xiaohon
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	action, err := xiaohongshu.NewPublishImageAction(page)
 	if err != nil {
@@ -238,14 +244,15 @@ func (s *XiaohongshuService) PublishVideo(ctx context.Context, req *PublishVideo
 	}
 
 	content := xiaohongshu.PublishVideoContent{
-		Title:        req.Title,
-		Content:      req.Content,
-		Tags:         req.Tags,
-		VideoPath:    req.Video,
-		ScheduleTime: scheduleTime,
-		IsOriginal:   req.IsOriginal,
-		Visibility:   req.Visibility,
-		Products:     req.Products,
+		Title:         req.Title,
+		Content:       req.Content,
+		Tags:          req.Tags,
+		VideoPath:     req.Video,
+		ScheduleTime:  scheduleTime,
+		IsOriginal:    req.IsOriginal,
+		IsAIGenerated: req.IsAIGenerated,
+		Visibility:    req.Visibility,
+		Products:      req.Products,
 	}
 
 	if err := s.publishVideo(ctx, content); err != nil {
@@ -267,7 +274,6 @@ func (s *XiaohongshuService) publishVideo(ctx context.Context, content xiaohongs
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	action, err := xiaohongshu.NewPublishVideoAction(page)
 	if err != nil {
@@ -283,7 +289,6 @@ func (s *XiaohongshuService) ListFeeds(ctx context.Context) (*FeedsListResponse,
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	action := xiaohongshu.NewFeedsListAction(page)
 
@@ -311,7 +316,6 @@ func (s *XiaohongshuService) SearchFeeds(ctx context.Context, keyword string, op
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 	logrus.Infof("搜索用时：开浏览器 %s", time.Since(started).Round(100*time.Millisecond))
 
 	action := xiaohongshu.NewSearchAction(page)
@@ -344,7 +348,6 @@ func (s *XiaohongshuService) SearchTopics(ctx context.Context, keyword string) (
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	return xiaohongshu.NewSearchTopicsAction(page).Search(ctx, keyword)
 }
@@ -360,7 +363,6 @@ func (s *XiaohongshuService) GetFeedDetailWithConfig(ctx context.Context, feedID
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	action := xiaohongshu.NewFeedDetailAction(page)
 
@@ -388,7 +390,6 @@ func (s *XiaohongshuService) UserProfile(ctx context.Context, userID, xsecToken,
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	action := xiaohongshu.NewUserProfileAction(page)
 
@@ -412,7 +413,6 @@ func (s *XiaohongshuService) PostCommentToFeed(ctx context.Context, feedID, xsec
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	action := xiaohongshu.NewCommentFeedAction(page)
 
@@ -429,7 +429,6 @@ func (s *XiaohongshuService) LikeFeed(ctx context.Context, feedID, xsecToken str
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	action := xiaohongshu.NewLikeAction(page)
 	if err := action.Like(ctx, feedID, xsecToken); err != nil {
@@ -444,7 +443,6 @@ func (s *XiaohongshuService) UnlikeFeed(ctx context.Context, feedID, xsecToken s
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	action := xiaohongshu.NewLikeAction(page)
 	if err := action.Unlike(ctx, feedID, xsecToken); err != nil {
@@ -459,7 +457,6 @@ func (s *XiaohongshuService) FavoriteFeed(ctx context.Context, feedID, xsecToken
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	action := xiaohongshu.NewFavoriteAction(page)
 	if err := action.Favorite(ctx, feedID, xsecToken); err != nil {
@@ -474,7 +471,6 @@ func (s *XiaohongshuService) UnfavoriteFeed(ctx context.Context, feedID, xsecTok
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	action := xiaohongshu.NewFavoriteAction(page)
 	if err := action.Unfavorite(ctx, feedID, xsecToken); err != nil {
@@ -489,7 +485,6 @@ func (s *XiaohongshuService) ReplyCommentToFeed(ctx context.Context, feedID, xse
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	action := xiaohongshu.NewCommentFeedAction(page)
 
@@ -512,7 +507,6 @@ func (s *XiaohongshuService) GetUnreadCount(ctx context.Context) (*xiaohongshu.N
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	return xiaohongshu.NewNotificationAction(page).UnreadCount(ctx)
 }
@@ -528,9 +522,28 @@ func (s *XiaohongshuService) ListNotifications(ctx context.Context, tab string, 
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	return xiaohongshu.NewNotificationAction(page).List(ctx, parsed, limit)
+}
+
+// GetCreatorStats 获取创作者中心数据看板
+func (s *XiaohongshuService) GetCreatorStats(ctx context.Context, days int) (*xiaohongshu.CreatorStats, error) {
+	b := newBrowser()
+	defer b.Close()
+
+	page := b.NewPage()
+
+	return xiaohongshu.NewCreatorStatsAction(page).Overview(ctx, days)
+}
+
+// GetNoteStats 获取单篇笔记的数据详情
+func (s *XiaohongshuService) GetNoteStats(ctx context.Context, noteID string) (*xiaohongshu.NoteStats, error) {
+	b := newBrowser()
+	defer b.Close()
+
+	page := b.NewPage()
+
+	return xiaohongshu.NewCreatorStatsAction(page).Note(ctx, noteID)
 }
 
 // LikeNotification 给通知里的评论点赞或取消点赞
@@ -539,7 +552,6 @@ func (s *XiaohongshuService) LikeNotification(ctx context.Context, commentID str
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	return xiaohongshu.NewNotificationAction(page).Like(ctx, commentID, unlike)
 }
@@ -550,11 +562,12 @@ func (s *XiaohongshuService) ReplyNotification(ctx context.Context, commentID, c
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	return xiaohongshu.NewNotificationAction(page).Reply(ctx, commentID, content)
 }
 
+// 不要再 defer page.Close()：rod 的 Page.Close 用不带超时的 ctx 等 TargetDestroyed，
+// 页面卡住时会永远等下去，b.Close() 就轮不到执行（#932）。
 func newBrowser() *headless_browser.Browser {
 	return browser.NewBrowser(configs.IsHeadless(),
 		browser.WithFingerprintSeed(configs.FingerprintSeed()),
@@ -563,7 +576,7 @@ func newBrowser() *headless_browser.Browser {
 }
 
 func saveCookies(page *rod.Page) error {
-	cks, err := page.Browser().GetCookies()
+	cks, err := xiaohongshu.LoginCookies(page)
 	if err != nil {
 		return err
 	}
@@ -583,7 +596,6 @@ func withBrowserPage(fn func(*rod.Page) error) error {
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	return fn(page)
 }

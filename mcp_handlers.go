@@ -119,6 +119,7 @@ var loginStageHints = map[xiaohongshu.LoginStage]string{
 	xiaohongshu.StageRescan:       "⚠️ 未登录：扫码后小红书要求安全验证，需要再扫一次。请调用 get_login_qrcode 获取验证二维码，用已登录该账号的小红书 App 扫码并确认。",
 	xiaohongshu.StageVerification: "❌ " + xhserrors.ErrLoginRiskControl.Error(),
 	xiaohongshu.StageUnknown:      "❌ 未登录\n\n登录页正在跳转，请几秒后再查看。",
+	xiaohongshu.StageStuck:        "❌ 登录没有完成：扫码后登录页一分多钟没有反应。可以再调用 get_login_qrcode 重新扫一次；仍然这样就不要再试。",
 }
 
 // handleDeleteCookies 处理删除 cookies 请求，用于登录重置
@@ -151,6 +152,7 @@ func (s *AppServer) handlePublishContent(ctx context.Context, args map[string]in
 	content, _ := args["content"].(string)
 	imagePathsInterface, _ := args["images"].([]interface{})
 	tagsInterface, _ := args["tags"].([]interface{})
+	atUsersInterface, _ := args["at_users"].([]interface{})
 	productsInterface, _ := args["products"].([]interface{})
 
 	var imagePaths []string
@@ -174,22 +176,32 @@ func (s *AppServer) handlePublishContent(ctx context.Context, args map[string]in
 		}
 	}
 
+	var atUsers []string
+	for _, u := range atUsersInterface {
+		if uStr, ok := u.(string); ok {
+			atUsers = append(atUsers, uStr)
+		}
+	}
+
 	scheduleAt, _ := args["schedule_at"].(string)
 	visibility := parseVisibility(args)
 
 	isOriginal, _ := args["is_original"].(bool)
+	isAIGenerated, _ := args["is_ai_generated"].(bool)
 
-	logrus.Infof("MCP: 发布内容 - 标题: %s, 图片数量: %d, 标签数量: %d, 定时: %s, 原创: %v, visibility: %s, 商品: %v", title, len(imagePaths), len(tags), scheduleAt, isOriginal, visibility, products)
+	logrus.Infof("MCP: 发布内容 - 标题: %s, 图片数量: %d, 标签数量: %d, @人数: %d, 定时: %s, 原创: %v, AI声明: %v, visibility: %s, 商品: %v", title, len(imagePaths), len(tags), len(atUsers), scheduleAt, isOriginal, isAIGenerated, visibility, products)
 
 	req := &PublishRequest{
-		Title:      title,
-		Content:    content,
-		Images:     imagePaths,
-		Tags:       tags,
-		ScheduleAt: scheduleAt,
-		IsOriginal: isOriginal,
-		Visibility: visibility,
-		Products:   products,
+		Title:         title,
+		Content:       content,
+		Images:        imagePaths,
+		Tags:          tags,
+		AtUsers:       atUsers,
+		ScheduleAt:    scheduleAt,
+		IsOriginal:    isOriginal,
+		IsAIGenerated: isAIGenerated,
+		Visibility:    visibility,
+		Products:      products,
 	}
 
 	result, err := s.xiaohongshuService.PublishContent(ctx, req)
@@ -252,18 +264,20 @@ func (s *AppServer) handlePublishVideo(ctx context.Context, args map[string]inte
 	scheduleAt, _ := args["schedule_at"].(string)
 	visibility := parseVisibility(args)
 	isOriginal, _ := args["is_original"].(bool)
+	isAIGenerated, _ := args["is_ai_generated"].(bool)
 
-	logrus.Infof("MCP: 发布视频 - 标题: %s, 标签数量: %d, 定时: %s, 原创: %v, visibility: %s, 商品: %v", title, len(tags), scheduleAt, isOriginal, visibility, products)
+	logrus.Infof("MCP: 发布视频 - 标题: %s, 标签数量: %d, 定时: %s, 原创: %v, AI声明: %v, visibility: %s, 商品: %v", title, len(tags), scheduleAt, isOriginal, isAIGenerated, visibility, products)
 
 	req := &PublishVideoRequest{
-		Title:      title,
-		Content:    content,
-		Video:      videoPath,
-		Tags:       tags,
-		ScheduleAt: scheduleAt,
-		IsOriginal: isOriginal,
-		Visibility: visibility,
-		Products:   products,
+		Title:         title,
+		Content:       content,
+		Video:         videoPath,
+		Tags:          tags,
+		ScheduleAt:    scheduleAt,
+		IsOriginal:    isOriginal,
+		IsAIGenerated: isAIGenerated,
+		Visibility:    visibility,
+		Products:      products,
 	}
 
 	result, err := s.xiaohongshuService.PublishVideo(ctx, req)
@@ -840,6 +854,36 @@ func (s *AppServer) handleReplyNotification(ctx context.Context, commentID, cont
 	}
 
 	return marshalMCPResult(result, "回复")
+}
+
+// handleGetCreatorStats 获取创作者中心数据看板
+func (s *AppServer) handleGetCreatorStats(ctx context.Context, days int) *MCPToolResult {
+	logrus.Infof("MCP: 获取创作者数据 days=%d", days)
+
+	result, err := s.xiaohongshuService.GetCreatorStats(ctx, days)
+	if err != nil {
+		return &MCPToolResult{
+			Content: []MCPContent{{Type: "text", Text: "获取创作者数据失败: " + err.Error()}},
+			IsError: true,
+		}
+	}
+
+	return marshalMCPResult(result, "获取创作者数据")
+}
+
+// handleGetNoteStats 获取单篇笔记数据详情
+func (s *AppServer) handleGetNoteStats(ctx context.Context, noteID string) *MCPToolResult {
+	logrus.Infof("MCP: 获取笔记数据 note=%s", noteID)
+
+	result, err := s.xiaohongshuService.GetNoteStats(ctx, noteID)
+	if err != nil {
+		return &MCPToolResult{
+			Content: []MCPContent{{Type: "text", Text: "获取笔记数据失败: " + err.Error()}},
+			IsError: true,
+		}
+	}
+
+	return marshalMCPResult(result, "获取笔记数据")
 }
 
 // marshalMCPResult 把结果序列化成 MCP 文本内容。

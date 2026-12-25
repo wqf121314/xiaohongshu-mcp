@@ -10,11 +10,20 @@ import (
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/proto"
 	"github.com/pkg/errors"
+	"github.com/sirupsen/logrus"
 	"github.com/xpzouying/xiaohongshu-mcp/humanize"
 )
 
-// qrcodeTimeout 等登录二维码出现的上限
-const qrcodeTimeout = 20 * time.Second
+const (
+	// qrcodeTimeout 等登录二维码出现的上限
+	qrcodeTimeout = 20 * time.Second
+	// openPageTimeout 打开首页、登录页的上限
+	openPageTimeout = 20 * time.Second
+	// loginStateWait 等侧栏显示登录状态的上限：它要等用户信息接口返回才画出来，页面加载完几秒后才有
+	loginStateWait = 10 * time.Second
+	// guestSessionWait 等小红书下发访客会话的上限
+	guestSessionWait = 10 * time.Second
+)
 
 type LoginAction struct {
 	page *rod.Page
@@ -27,20 +36,45 @@ func NewLogin(page *rod.Page) *LoginAction {
 func (a *LoginAction) CheckLoginStatus(ctx context.Context) (bool, error) {
 	// 加超时保护：只是查登录态的快速检查，不应无限挂（登录扫码的等待在 Login/WatchLogin 里）
 	pp := a.page.Context(ctx).Timeout(30 * time.Second)
-	pp.MustNavigate("https://www.xiaohongshu.com/explore").MustWaitLoad()
-
-	time.Sleep(1 * time.Second)
-
-	exists, _, err := pp.Has(loggedInSelector)
-	if err != nil {
-		return false, errors.Wrap(err, "check login status failed")
+	defer pp.CancelTimeout()
+	if err := openPage(pp, exploreURL); err != nil {
+		return false, err
 	}
+	return waitLoginState(pp)
+}
 
-	if !exists {
-		return false, errors.Wrap(err, "login status element not found")
+const exploreURL = "https://www.xiaohongshu.com/explore"
+
+func openPage(page *rod.Page, pageURL string) error {
+	pp := page.Timeout(openPageTimeout)
+	defer pp.CancelTimeout()
+	if err := pp.Navigate(pageURL); err != nil {
+		return errors.Wrapf(err, "打开 %s 失败", pageURL)
 	}
+	return errors.Wrapf(pp.WaitLoad(), "等待 %s 加载失败", pageURL)
+}
 
-	return true, nil
+// waitLoginState 等首页侧栏显示登录状态，返回是否已登录。
+// 等到上限还看不出来按未登录处理。
+func waitLoginState(page *rod.Page) (bool, error) {
+	deadline := time.Now().Add(loginStateWait)
+	for {
+		loggedIn, _, err := page.Has(loggedInSelector)
+		if err != nil {
+			return false, errors.Wrap(err, "check login status failed")
+		}
+		if loggedIn {
+			return true, nil
+		}
+		guest, _, err := page.Has(guestSelector)
+		if err != nil {
+			return false, errors.Wrap(err, "check login status failed")
+		}
+		if guest || time.Now().After(deadline) {
+			return false, nil
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 }
 
 // CurrentUser 当前登录用户的基础信息。
@@ -98,21 +132,29 @@ func (a *LoginAction) FetchQrcodeImage(ctx context.Context) (string, bool, error
 	pp := a.page.Context(ctx)
 
 	// 导航到小红书首页，这会触发二维码弹窗
-	pp.MustNavigate("https://www.xiaohongshu.com/explore").MustWaitLoad()
-
-	time.Sleep(2 * time.Second)
-
-	if exists, _, _ := pp.Has(loggedInSelector); exists {
+	if err := openPage(pp, exploreURL); err != nil {
+		return "", false, err
+	}
+	loggedIn, err := waitLoginState(pp)
+	if err != nil {
+		return "", false, err
+	}
+	if loggedIn {
 		return "", true, nil
 	}
 
 	// 海外会被跳到 rednote：首页不弹登录框，要去登录页取码
 	if info, err := pp.Info(); err == nil && isRednoteURL(info.URL) {
-		pp.MustNavigate(siteRednote.www + "/login").MustWaitLoad()
+		if err := prepareGuestSession(pp); err != nil {
+			logrus.Warnf("没有拿到小红书的访客会话，国内账号扫码后可能登录不上: %v", err)
+		}
+		if err := openPage(pp, siteRednote.www+"/login"); err != nil {
+			return "", false, err
+		}
 	}
 
 	// 等二维码要有上限：页面结构变了或被拦截时不能一直挂着
-	el, err := pp.Timeout(qrcodeTimeout).Element(loginQrSelector)
+	el, err := showLoginQr(pp.Timeout(qrcodeTimeout))
 	if err != nil {
 		return "", false, errors.Wrap(err, "页面上没有找到登录二维码")
 	}
@@ -127,6 +169,60 @@ func (a *LoginAction) FetchQrcodeImage(ctx context.Context) (string, bool, error
 	return *src, false, nil
 }
 
+// prepareGuestSession 打开小红书登录页，等它下发访客会话。
+//
+// 国内账号扫 rednote 的码后会转回小红书登录页完成登录。那个页面发现浏览器里没有会话时，
+// 会同时申请访客会话，常常比登录结果晚到，把刚拿到的正式会话盖掉，首页随即又跳回 rednote。
+// 先有了访客会话它就不再申请。
+func prepareGuestSession(page *rod.Page) error {
+	if err := openPage(page, siteXiaohongshu.www+"/login"); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(guestSessionWait)
+	for {
+		cks, err := page.Browser().GetCookies()
+		if err != nil {
+			return errors.Wrap(err, "读取 cookie 失败")
+		}
+		if hasSession(cks, siteXiaohongshu) {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return errors.New("等待超时")
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// showLoginQr 让登录二维码显示出来并返回它。
+// rednote 登录页先列出 Google、Apple 等方式，要点「使用手机号或扫码登录」，再切到「二维码」标签。
+func showLoginQr(pp *rod.Page) (*rod.Element, error) {
+	_, err := pp.Race().
+		Element(loginQrSelector).
+		ElementR("button", loginQrMethodText).Handle(humanize.Click).
+		Do()
+	if err != nil {
+		return nil, err
+	}
+
+	el, err := pp.Element(loginQrSelector)
+	if err != nil {
+		return nil, err
+	}
+	// 没切过去时二维码在页面上但不可见，过期后点不了刷新
+	hasTab, tab, err := pp.Has(loginQrTabSelector)
+	if err != nil || !hasTab {
+		return el, err
+	}
+	if selected, err := tab.Attribute("aria-selected"); err == nil && selected != nil && *selected == "true" {
+		return el, nil
+	}
+	if err := humanize.Click(tab); err != nil {
+		return nil, errors.Wrap(err, "切换到二维码标签失败")
+	}
+	return pp.Element(loginQrSelector)
+}
+
 // LoginStage 等扫码期间登录页所处的阶段。
 type LoginStage string
 
@@ -138,15 +234,22 @@ const (
 	StageVerification LoginStage = "verification" // 安全验证：滑块、短信等，后台浏览器无法完成
 	StageLoggedIn     LoginStage = "logged_in"
 	StageUnknown      LoginStage = "unknown" // 页面上什么都没认出来，可能正在跳转
+	StageStuck        LoginStage = "stuck"   // 一直是 unknown，这次登录没有完成
 )
 
-// 登录页上用来判断状态的元素。国内站和 rednote 的登录框、安全验证弹窗结构相同。
+// 登录页上用来判断状态的元素。国内站的登录框在 .login-container 里，
+// rednote 2026-12 改版后在 #xhs-login-qr-panel 里，两边二维码和安全验证弹窗的内部结构相同。
 const (
-	loggedInSelector = ".main-container .user .link-wrapper .channel"
+	// 侧栏收起时「我」没有文字，只认外层
+	loggedInSelector = ".main-container .user .link-wrapper .channel, .main-container .user.side-bar-component"
+	// 访客侧栏的「登录」按钮，或国内站首页自动弹出的登录框
+	guestSelector = ".side-bar-component.login-btn, .side-bar-component .login-btn, .login-container"
 
-	loginQrSelector      = ".login-container .qrcode-img"
-	loginScannedSelector = ".login-container .status-btn"          // 「重新扫码」，已扫码待确认时才有
-	loginExpiredSelector = ".login-container .status-desc.refresh" // 「刷新」，二维码过期时才有
+	loginQrSelector      = ".login-container .qrcode-img, #xhs-login-qr-panel .qrcode-img"
+	loginScannedSelector = ".login-container .status-btn, #xhs-login-qr-panel .status-btn"                   // 「重新扫码」，已扫码待确认时才有
+	loginExpiredSelector = ".login-container .status-desc.refresh, #xhs-login-qr-panel .status-desc.refresh" // 「刷新」，二维码过期时才有
+	loginQrTabSelector   = "#xhs-login-qr-tab"
+	loginQrMethodText    = "扫码登录|QR code" // 「使用手机号或扫码登录」/「Use phone or QR code」
 
 	// 安全验证（redcaptcha）都挂在 .fe-captcha-app 下；有二维码的是「扫码验证身份」
 	captchaSelector        = ".fe-captcha-app"

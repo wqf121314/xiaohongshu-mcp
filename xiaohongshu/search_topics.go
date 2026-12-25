@@ -2,7 +2,11 @@ package xiaohongshu
 
 import (
 	"context"
+	"image"
+	"image/draw"
+	"image/png"
 	"log/slog"
+	"os"
 	"runtime"
 	"strings"
 	"time"
@@ -14,13 +18,10 @@ import (
 	"github.com/xpzouying/xiaohongshu-mcp/humanize"
 )
 
+// 占位图的尺寸，竖版 3:4；太小会被小红书拒收
 const (
-	// pathOfPublishImage 图文发布页，「文字配图」入口在这里
-	pathOfPublishImage = `/publish/publish?from=menu&target=image`
-
-	// textImageEntrySelector 「文字配图」入口的候选元素，按文字精确匹配
-	textImageEntrySelector = `button, span, div`
-	textImageEntryText     = `^\s*文字配图\s*$`
+	blankImageWidth  = 900
+	blankImageHeight = 1200
 )
 
 // SearchTopicsAction 在发布页输入 #关键词，截取页面自己发出的话题搜索结果。
@@ -32,33 +33,24 @@ func NewSearchTopicsAction(page *rod.Page) *SearchTopicsAction {
 	return &SearchTopicsAction{page: page}
 }
 
-// Search 搜索话题。不上传、不保存、不发布，输入的内容取完结果后清空。
+// Search 搜索话题。传一张空白图，让能联想话题的正文框出现；不保存、不发布，输入的内容取完结果后清空。
+//
+// 不走「文字配图」：它在 2026-12 改成了写卡片的页面，输入 # 不联想话题。
 func (a *SearchTopicsAction) Search(ctx context.Context, keyword string) ([]TopicInfo, error) {
 	page := a.page.Context(ctx).Timeout(90 * time.Second)
 
-	// rednote 的「文字配图」是「写文字」卡片编辑器：输入 # 不联想话题，还会自动保存草稿
+	// rednote 上还没有验证过
 	if siteOf(page) == siteRednote {
 		return nil, errors.New("rednote 创作平台不支持查话题")
 	}
 
-	creator, err := ensureCreatorSession(page)
-	if err != nil {
+	if _, err := newPublishAction(page, "上传图文"); err != nil {
 		return nil, err
 	}
-	if err := page.Navigate(creator + pathOfPublishImage); err != nil {
-		return nil, errors.Wrap(err, "打开发布页失败")
-	}
-	if err := page.WaitLoad(); err != nil {
-		logrus.Warnf("等待页面加载出现问题: %v，继续尝试", err)
-	}
-	if err := page.WaitDOMStable(time.Second, 0.1); err != nil {
-		logrus.Warnf("等待 DOM 稳定出现问题: %v，继续尝试", err)
+	if err := uploadBlankImage(page); err != nil {
+		return nil, err
 	}
 	humanize.Delay(ctx, humanize.AfterNavigate)
-
-	if err := clickTextImageEntry(page); err != nil {
-		return nil, err
-	}
 	closeFeatureGuide(page)
 
 	editor, err := getContentElement(page, contentElemTimeout)
@@ -85,19 +77,24 @@ func (a *SearchTopicsAction) Search(ctx context.Context, keyword string) ([]Topi
 	return topics, nil
 }
 
-// clickTextImageEntry 点「文字配图」进入不需要传图的编辑框。
-func clickTextImageEntry(page *rod.Page) error {
-	p := page.Timeout(15 * time.Second)
-	defer p.CancelTimeout()
-	entry, err := p.ElementR(textImageEntrySelector, textImageEntryText)
+// uploadBlankImage 上传一张纯白图片：发布页要传了图才出现正文框。
+func uploadBlankImage(page *rod.Page) error {
+	img := image.NewRGBA(image.Rect(0, 0, blankImageWidth, blankImageHeight))
+	draw.Draw(img, img.Bounds(), image.White, image.Point{}, draw.Src)
+
+	f, err := os.CreateTemp("", "xhs-blank-*.png")
 	if err != nil {
-		return errors.Wrap(err, "找不到「文字配图」入口")
+		return errors.Wrap(err, "创建占位图失败")
 	}
-	if err := humanize.Click(entry); err != nil {
-		return errors.Wrap(err, "点击「文字配图」失败")
+	defer func() { _ = os.Remove(f.Name()) }()
+	err = png.Encode(f, img)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
 	}
-	humanize.Delay(page.GetContext(), humanize.AfterNavigate)
-	return nil
+	if err != nil {
+		return errors.Wrap(err, "写入占位图失败")
+	}
+	return errors.Wrap(uploadImages(page, []string{f.Name()}), "上传占位图失败")
 }
 
 // typeAndCapture 输入 #关键词，等待页面返回该关键词的话题列表。
